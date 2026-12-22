@@ -1,0 +1,8 @@
+fastapi==0.168.1
+uvicorn[standard]==0.57.0
+sqlalchemy[asyncio]
+asyncpg==0.32.0
+passlib[bcrypt]==1.9.6
+python-jose[cryptography]==3.5.0
+pydantic[email]==2.14.4
+dotenv == 0.9.9
