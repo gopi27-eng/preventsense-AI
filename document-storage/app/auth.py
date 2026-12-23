@@ -2,9 +2,13 @@ import os
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
+from dotenv import load_dotenv
 
-SECRET_KEY = os.getenv("JWT_SECRET_KEY", "change-this-secret-in-vault")
-ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
+load_dotenv()
+
+SECRET_KEY = os.getenv("JWT_SECRET_KEY")
+ALGORITHM = "HS256"
+
 
 security = HTTPBearer()
 

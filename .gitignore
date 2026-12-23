@@ -5,3 +5,7 @@ myenv
 .env
 .pytest_cache
 .git
+.env
+__pycache__/
+*.pyc
+.venv/
