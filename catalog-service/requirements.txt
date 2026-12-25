@@ -5,3 +5,4 @@ asyncpg
 geoalchemy2
 python-jose[cryptography]
 pydantic
+redis>=5.0.0
