@@ -22,6 +22,7 @@ class UserResponse(BaseModel):
 
     id: int = Field(validation_alias="userid")
     email: EmailStr = Field(validation_alias="email_id")
+    role: str = "user"
     name: Optional[str] = None
     age: Optional[int] = None
     weight: Optional[float] = None
@@ -32,16 +33,3 @@ class UserResponse(BaseModel):
 class Token(BaseModel):
     access_token: str
     token_type: str = "bearer"
-
-
-if __name__ == "__main__":
-    valid_user = UserCreate(
-        email="gopi@example.com",
-        password="securepassword",
-        name="Gopi",
-        age=31,
-        weight=68.5,
-        height=172.0,
-        gender="Male",
-    )
-    print("Validated payload:", valid_user.model_dump())
