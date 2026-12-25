@@ -54,6 +54,15 @@ def generate_presigned_url(s3_key: str, expires_in: int = 3600) -> str:
         ExpiresIn=expires_in,
     )
 
+def generate_internal_presigned_url(s3_key: str, expires_in: int = 3600) -> str:
+    """Presigned URL using the internal Docker S3 endpoint for ai-worker."""
+    return s3_client.generate_presigned_url(
+        "get_object",
+        Params={"Bucket": S3_BUCKET_NAME, "Key": s3_key},
+        ExpiresIn=expires_in,
+    )
+
+
 
 def delete_object(s3_key: str) -> None:
     s3_client.delete_object(Bucket=S3_BUCKET_NAME, Key=s3_key)

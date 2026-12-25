@@ -10,11 +10,13 @@ from sqlalchemy.future import select
 
 from .auth import get_current_user_id
 from .database import Base, engine, get_db
+from .events import publish_document_event
 from .models import Document, Folder
 from .schema import DocumentResponse, FolderCreate, FolderResponse
 from .storage import (
     delete_object,
     ensure_bucket_exists,
+    generate_internal_presigned_url,
     generate_presigned_url,
     upload_fileobj,
 )
@@ -93,11 +95,16 @@ async def delete_folder(
     docs_res = await db.execute(
         select(Document).where(Document.folder_id == folder_id, Document.owner_id == user_id)
     )
+    deleted_doc_ids = []
     for doc in docs_res.scalars().all():
         delete_object(doc.s3_key)
+        deleted_doc_ids.append(doc.id)
 
     await db.delete(folder)
     await db.commit()
+
+    for doc_id in deleted_doc_ids:
+        await publish_document_event(event="deleted", document_id=doc_id, user_id=user_id)
 
 
 # --- Documents ---
@@ -145,6 +152,13 @@ async def upload_document(
     db.add(doc)
     await db.commit()
     await db.refresh(doc)
+
+    await publish_document_event(
+        event="uploaded",
+        document_id=doc.id,
+        user_id=user_id,
+        minio_url=generate_internal_presigned_url(doc.s3_key),
+    )
 
     return DocumentResponse(
         id=doc.id,
@@ -200,3 +214,5 @@ async def delete_document(
     delete_object(doc.s3_key)
     await db.delete(doc)
     await db.commit()
+
+    await publish_document_event(event="deleted", document_id=doc.id, user_id=user_id)
