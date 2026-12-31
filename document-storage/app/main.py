@@ -1,6 +1,8 @@
+import asyncio
+import logging
+import uuid
 from contextlib import asynccontextmanager
 from typing import Optional
-import uuid
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,6 +23,8 @@ from .storage import (
     upload_fileobj,
 )
 
+logger = logging.getLogger(__name__)
+
 ALLOWED_CONTENT_TYPES = {"application/pdf", "image/jpeg", "image/png"}
 MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
 
@@ -29,7 +33,7 @@ MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
 async def lifespan(app: FastAPI):
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-    ensure_bucket_exists()
+    await asyncio.to_thread(ensure_bucket_exists)
     yield
 
 
@@ -50,6 +54,7 @@ async def health_check():
 
 
 # --- Folders (user-created only, none prebuilt) ---
+
 
 @app.post("/storage/folders", response_model=FolderResponse, status_code=status.HTTP_201_CREATED)
 async def create_folder(
@@ -95,19 +100,24 @@ async def delete_folder(
     docs_res = await db.execute(
         select(Document).where(Document.folder_id == folder_id, Document.owner_id == user_id)
     )
-    deleted_doc_ids = []
-    for doc in docs_res.scalars().all():
-        delete_object(doc.s3_key)
-        deleted_doc_ids.append(doc.id)
+    docs_to_delete = [(doc.id, doc.s3_key) for doc in docs_res.scalars().all()]
 
+    # Commit DB deletion first (cascades to Document rows)
     await db.delete(folder)
     await db.commit()
 
-    for doc_id in deleted_doc_ids:
+    # Then delete objects from MinIO and publish deleted events to Redis Streams
+    for doc_id, s3_key in docs_to_delete:
+        try:
+            await asyncio.to_thread(delete_object, s3_key)
+        except Exception as exc:
+            logger.error("Failed to delete MinIO object %s (doc %s): %s", s3_key, doc_id, exc)
+
         await publish_document_event(event="deleted", document_id=doc_id, user_id=user_id)
 
 
 # --- Documents ---
+
 
 @app.post("/storage/upload", response_model=DocumentResponse, status_code=status.HTTP_201_CREATED)
 async def upload_document(
@@ -139,7 +149,7 @@ async def upload_document(
     prefix = f"users/{user_id}/folders/{folder_id}" if folder_id else f"users/{user_id}/root"
     s3_key = f"{prefix}/{uuid.uuid4()}-{file.filename}"
 
-    upload_fileobj(file.file, s3_key, file.content_type)
+    await asyncio.to_thread(upload_fileobj, file.file, s3_key, file.content_type)
 
     doc = Document(
         owner_id=user_id,
@@ -150,13 +160,24 @@ async def upload_document(
         s3_key=s3_key,
     )
     db.add(doc)
-    await db.commit()
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        try:
+            await asyncio.to_thread(delete_object, s3_key)
+        except Exception as cleanup_exc:
+            logger.error("Failed to clean up orphaned MinIO object %s: %s", s3_key, cleanup_exc)
+        raise
+
     await db.refresh(doc)
 
     await publish_document_event(
         event="uploaded",
         document_id=doc.id,
         user_id=user_id,
+        filename=doc.filename,
+        content_type=doc.content_type,
         minio_url=generate_internal_presigned_url(doc.s3_key),
     )
 
@@ -211,8 +232,22 @@ async def delete_document(
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
 
-    delete_object(doc.s3_key)
+    s3_key = doc.s3_key
+    doc_id_to_emit = doc.id
+
+    # Commit DB deletion first
     await db.delete(doc)
     await db.commit()
 
-    await publish_document_event(event="deleted", document_id=doc.id, user_id=user_id)
+    # Then delete from MinIO
+    try:
+        await asyncio.to_thread(delete_object, s3_key)
+    except Exception as exc:
+        logger.error("Failed to delete MinIO object %s (doc %s): %s", s3_key, doc_id_to_emit, exc)
+
+    # Finally notify ai-worker to remove embeddings from pgvector
+    await publish_document_event(
+        event="deleted",
+        document_id=doc_id_to_emit,
+        user_id=user_id,
+    )
